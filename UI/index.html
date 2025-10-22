@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Razorpay Full Integration Test UI (Query Param Mode)</title>
+    <style>
+        /* Basic Styling remains the same */
+        body { font-family: Arial, sans-serif; margin: 20px; background-color: #f4f4f9; }
+        .container { max-width: 500px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1); }
+        h2 { text-align: center; color: #333; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; }
+        input[type="text"], input[type="email"], input[type="number"] { width: calc(100% - 22px); padding: 10px; margin-bottom: 15px; border: 1px solid #ccc; border-radius: 4px; }
+        button { background-color: #007bff; color: white; padding: 12px 20px; border: none; border-radius: 4px; cursor: pointer; width: 100%; font-size: 16px; }
+        button:hover { background-color: #0056b3; }
+        #response { margin-top: 20px; padding: 10px; border-radius: 4px; background-color: #e9ecef; white-space: pre-wrap; font-size: 0.9em; color: #333; }
+        .stage-box { padding: 10px; margin-bottom: 10px; border-radius: 5px; font-weight: bold; }
+        .stage-1 { background-color: #fff3cd; color: #856404; }
+        .stage-2 { background-color: #d1ecf1; color: #0c5460; }
+    </style>
+    
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body>
+
+<div class="container">
+    <h2>Razorpay Full Integration Test UI</h2>
+    <form id="payment-form">
+
+        <label for="name">Name:</label>
+        <input type="text" id="name" value="John Doe" required>
+
+        <label for="email">Email:</label>
+        <input type="email" id="email" value="john.doe@example.com" required>
+
+        <label for="phone">Phone:</label>
+        <input type="text" id="phone" value="9876543210" required>
+
+        <label for="courseName">Course Name:</label>
+        <input type="text" id="courseName" value="Advanced Spring Boot" required>
+        
+        <label for="amount">Amount (e.g., 499.99):</label>
+        <input type="number" id="amount" value="499.99" step="0.01" required>
+        
+        <button type="submit" id="pay-button">Start Payment Process (Phase 1)</button>
+    </form>
+
+    <div id="response">Waiting for user input...</div>
+</div>
+
+<script>
+    // 🛑 CRITICAL FIX: Your actual Test Key ID
+    const RAZORPAY_KEY_ID = "rzp_test_RWDoyAXqhK63KB"; 
+    
+    const API_CREATE_ORDER = "http://localhost:8080/api/payment/create-order";
+    const BASE_API_VERIFY_ORDER = "http://localhost:8080/api/payment/update-order"; // Base URL
+
+    document.getElementById('payment-form').addEventListener('submit', function(event) {
+        event.preventDefault(); 
+        
+        const button = document.getElementById('pay-button');
+        const responseDiv = document.getElementById('response');
+        
+        button.disabled = true;
+        responseDiv.className = 'stage-box stage-1';
+        responseDiv.innerHTML = "PHASE 1: Creating Order...";
+
+        const userData = {
+            "name": document.getElementById('name').value,
+            "email": document.getElementById('email').value,
+            "phone": document.getElementById('phone').value,
+            "courseName": document.getElementById('courseName').value,
+            "amount": parseFloat(document.getElementById('amount').value)
+        };
+
+        // PHASE 1: Create Order on Backend
+        fetch(API_CREATE_ORDER, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(userData)
+        })
+        .then(response => {
+            if (!response.ok) {
+                return response.json().then(err => { throw new Error(`HTTP Error ${response.status}: ${JSON.stringify(err, null, 2)}`); });
+            }
+            return response.json();
+        })
+        .then(orderData => {
+            responseDiv.innerHTML = `✅ PHASE 1 SUCCESS: Order ID ${orderData.id} created. Launching modal...`;
+            launchRazorpayCheckout(orderData, userData);
+        })
+        .catch(error => {
+            responseDiv.style.backgroundColor = '#f8d7da';
+            responseDiv.style.color = '#721c24';
+            responseDiv.innerHTML = `❌ ORDER CREATION ERROR:\n\n${error.message}`;
+            button.disabled = false;
+        });
+    });
+
+
+    // Function to launch the Razorpay Modal
+    function launchRazorpayCheckout(order, user) {
+        const options = {
+            "key": RAZORPAY_KEY_ID, 
+            "amount": order.amount, 
+            "currency": order.currency,
+            "name": "My Learning Project",
+            "description": user.courseName,
+            "order_id": order.id, 
+            
+            // HANDLER: Executed ONLY on successful payment
+            "handler": function (response) {
+                document.getElementById('response').innerHTML += `\n\n✅ Payment Modal SUCCESS! Starting Server Verification...`;
+                
+                // PHASE 2: Send verification data using QUERY PARAMETERS
+                verifyPaymentOnServer(response);
+            },
+            
+            "prefill": {
+                "name": user.name,
+                "email": user.email,
+                "contact": user.phone
+            },
+            "theme": { "color": "#3399cc" }
+        };
+        
+        const rzp = new Razorpay(options);
+        
+        rzp.on('payment.failed', function (response){
+            alert("Payment Failed: " + response.error.description);
+            document.getElementById('response').innerHTML += `\n\n❌ PAYMENT FAILED: ${response.error.description}`;
+        });
+        
+        rzp.open();
+        document.getElementById('pay-button').disabled = false;
+    }
+
+
+    // Function to handle Phase 2: Server Verification (using Query Parameters)
+    function verifyPaymentOnServer(response) {
+        
+        // 🛑 We must encode the parameters to ensure security and proper URL formatting
+        const paymentId = encodeURIComponent(response.razorpay_payment_id);
+        const orderId = encodeURIComponent(response.razorpay_order_id);
+        
+        // Construct the URL with query parameters exactly matching the @RequestParam names in Java
+        const verificationUrl = `${BASE_API_VERIFY_ORDER}?paymentId=${paymentId}&orderId=${orderId}&status=CAPTURED`;
+
+        const responseDiv = document.getElementById('response');
+        responseDiv.className = 'stage-box stage-2';
+        responseDiv.innerHTML = `PHASE 2: Verifying payment signature via URL:\n${verificationUrl}`;
+
+        // Send a GET/POST request (using GET/POST often varies based on server setup for query params)
+        // Since your backend uses @PostMapping, we must use POST
+        fetch(verificationUrl, {
+            method: 'POST',
+            // IMPORTANT: Since we are using query params, we don't send a JSON body
+        })
+        .then(res => res.text())
+        .then(result => {
+            responseDiv.style.backgroundColor = '#d4edda';
+            responseDiv.style.color = '#155724';
+            responseDiv.innerHTML = `✅ **PHASE 2 COMPLETED**\n\nServer Response: ${result}`;
+        })
+        .catch(error => {
+            responseDiv.style.backgroundColor = '#f8d7da';
+            responseDiv.color = '#721c24';
+            responseDiv.innerHTML = `❌ VERIFICATION ERROR: Could not reach verification endpoint.`;
+        });
+    }
+</script>
+
+</body>
+</html>
